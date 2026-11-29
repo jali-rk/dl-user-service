@@ -50,7 +50,7 @@ class LoginHistoryControllerIntegrationTest extends BaseIntegrationTest {
     @Test
     @DisplayName("Should record login history for existing user")
     void shouldRecordLoginHistory() throws Exception {
-        User user = userRepository.save(TestDataBuilder.verifiedStudent().email("history@example.com").build());
+        User user = userRepository.save(TestDataBuilder.verifiedStudent().id(null).email("history@example.com").build());
 
         LoginHistoryRequest request = LoginHistoryRequest.builder()
                 .userId(user.getId())
@@ -91,9 +91,10 @@ class LoginHistoryControllerIntegrationTest extends BaseIntegrationTest {
     @Test
     @DisplayName("Should purge entries older than the retention period and keep recent ones")
     void shouldPurgeExpiredEntries() {
-        User user = userRepository.save(TestDataBuilder.verifiedStudent().email("purge@example.com").build());
-        LoginHistory old = loginHistoryRepository.save(LoginHistory.builder().userId(user.getId()).build());
-        LoginHistory recent = loginHistoryRepository.save(LoginHistory.builder().userId(user.getId()).build());
+        User user = userRepository.save(TestDataBuilder.verifiedStudent().id(null).email("purge@example.com").build());
+        // saveAndFlush: the test is @Transactional, so the rows must reach the DB before the JDBC backdate below
+        LoginHistory old = loginHistoryRepository.saveAndFlush(LoginHistory.builder().userId(user.getId()).build());
+        LoginHistory recent = loginHistoryRepository.saveAndFlush(LoginHistory.builder().userId(user.getId()).build());
         // logged_in_at is set by @CreationTimestamp and not updatable through JPA, so backdate it directly
         jdbcTemplate.update("UPDATE login_history SET logged_in_at = now() - interval '91 days' WHERE id = ?", old.getId());
 
