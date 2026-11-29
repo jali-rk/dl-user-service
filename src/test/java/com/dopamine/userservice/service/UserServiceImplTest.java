@@ -165,7 +165,7 @@ class UserServiceImplTest {
             // Given
             StudentRegistrationRequest request = TestDataBuilder.defaultStudentRegistrationRequest().build();
             when(userRepository.existsByEmailIgnoreCaseAndNotDeleted(request.getEmail())).thenReturn(false);
-            when(userRepository.existsByNic(request.getNic())).thenReturn(true);
+            when(userRepository.existsByNormalizedNic(request.getNic())).thenReturn(true);
 
             // When/Then
             assertThatThrownBy(() -> userService.registerStudent(request))
@@ -173,6 +173,37 @@ class UserServiceImplTest {
 
             verify(userRepository, never()).save(any(User.class));
             verify(verificationCodeRepository, never()).save(any(VerificationCode.class));
+        }
+
+        @Test
+        @DisplayName("Should check the trimmed, uppercased NIC on registration")
+        void shouldNormalizeNicBeforeDuplicateCheck() {
+            // Given an old-format NIC typed in lowercase with surrounding spaces
+            StudentRegistrationRequest request = TestDataBuilder.defaultStudentRegistrationRequest()
+                    .nic("  123456789v ")
+                    .build();
+            when(userRepository.existsByEmailIgnoreCaseAndNotDeleted(request.getEmail())).thenReturn(false);
+            when(userRepository.existsByNormalizedNic("123456789V")).thenReturn(true);
+
+            // When/Then
+            assertThatThrownBy(() -> userService.registerStudent(request))
+                    .isInstanceOf(NicAlreadyInUseException.class);
+            verify(userRepository, never()).save(any(User.class));
+        }
+
+        @Test
+        @DisplayName("Should reject a blank NIC on registration without querying for it")
+        void shouldRejectBlankNicOnRegistration() {
+            StudentRegistrationRequest request = TestDataBuilder.defaultStudentRegistrationRequest()
+                    .nic("   ")
+                    .build();
+            when(userRepository.existsByEmailIgnoreCaseAndNotDeleted(request.getEmail())).thenReturn(false);
+
+            assertThatThrownBy(() -> userService.registerStudent(request))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("NIC is required");
+            verify(userRepository, never()).existsByNormalizedNic(any());
+            verify(userRepository, never()).save(any(User.class));
         }
 
         @Test
@@ -557,7 +588,7 @@ class UserServiceImplTest {
             User student = TestDataBuilder.verifiedStudent().id(studentId).build();
 
             when(userRepository.findByIdAndNotDeleted(studentId)).thenReturn(Optional.of(student));
-            when(userRepository.existsByNicAndIdNot("199912345678", studentId)).thenReturn(true);
+            when(userRepository.existsByNormalizedNicAndIdNot("199912345678", studentId)).thenReturn(true);
 
             // When/Then
             assertThatThrownBy(() -> userService.updateStudent(studentId, request))
@@ -574,7 +605,7 @@ class UserServiceImplTest {
             StudentUpdateRequest request = TestDataBuilder.defaultStudentUpdateRequest().nic(student.getNic()).build();
 
             when(userRepository.findByIdAndNotDeleted(studentId)).thenReturn(Optional.of(student));
-            when(userRepository.existsByNicAndIdNot(student.getNic(), studentId)).thenReturn(false);
+            when(userRepository.existsByNormalizedNicAndIdNot(student.getNic(), studentId)).thenReturn(false);
             when(userRepository.save(any(User.class))).thenReturn(student);
 
             // When
@@ -583,6 +614,37 @@ class UserServiceImplTest {
             // Then
             assertThat(result).isNotNull();
             verify(userRepository).save(any(User.class));
+        }
+
+        @Test
+        @DisplayName("Should save the NIC trimmed and uppercased on update")
+        void shouldSaveNormalizedNicOnUpdate() {
+            UUID studentId = UUID.randomUUID();
+            User student = TestDataBuilder.verifiedStudent().id(studentId).build();
+            StudentUpdateRequest request = TestDataBuilder.defaultStudentUpdateRequest().nic(" 987654321x ").build();
+
+            when(userRepository.findByIdAndNotDeleted(studentId)).thenReturn(Optional.of(student));
+            when(userRepository.existsByNormalizedNicAndIdNot("987654321X", studentId)).thenReturn(false);
+            when(userRepository.save(any(User.class))).thenReturn(student);
+
+            userService.updateStudent(studentId, request);
+
+            verify(userRepository).save(argThat(u -> "987654321X".equals(u.getNic())));
+        }
+
+        @Test
+        @DisplayName("Should reject a blank NIC on update instead of saving an empty string")
+        void shouldRejectBlankNicOnUpdate() {
+            UUID studentId = UUID.randomUUID();
+            User student = TestDataBuilder.verifiedStudent().id(studentId).build();
+            StudentUpdateRequest request = TestDataBuilder.defaultStudentUpdateRequest().nic("").build();
+
+            when(userRepository.findByIdAndNotDeleted(studentId)).thenReturn(Optional.of(student));
+
+            assertThatThrownBy(() -> userService.updateStudent(studentId, request))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("NIC cannot be blank");
+            verify(userRepository, never()).save(any(User.class));
         }
     }
 

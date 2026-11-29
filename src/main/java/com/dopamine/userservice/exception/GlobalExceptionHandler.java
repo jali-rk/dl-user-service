@@ -150,22 +150,27 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * Safety net for unique-constraint violations that slip past the service-level checks
-     * (e.g. two concurrent requests with the same NIC). Without this they surface as a generic 500.
+     * Safety net for known unique-constraint violations that slip past the service-level checks
+     * (e.g. two concurrent registrations with the same NIC). Only those map to 409; any other
+     * integrity violation (NOT NULL, foreign key, unknown constraint) is a bug or bad request and
+     * goes to the generic 500 so it isn't hidden as a "conflict".
+     *
+     * Constraint names come from the Flyway migrations: ux_users_nic (V7) and
+     * idx_users_email_unique (V1). The database message is not logged because it contains the
+     * conflicting value (the NIC or email).
      */
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorObject> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
         String detail = ex.getMostSpecificCause().getMessage();
         if (detail != null && detail.contains("ux_users_nic")) {
-            log.warn("NIC unique constraint violated: {}", detail);
+            log.warn("NIC unique constraint (ux_users_nic) violated");
             return handleNicAlreadyInUse(new NicAlreadyInUseException("An account with this NIC already exists"));
         }
-        log.error("Data integrity violation", ex);
-        ErrorObject error = ErrorObject.builder()
-                .code("DATA_CONFLICT")
-                .message("The request conflicts with existing data.")
-                .build();
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+        if (detail != null && detail.contains("idx_users_email_unique")) {
+            log.warn("Email unique constraint (idx_users_email_unique) violated");
+            return handleEmailAlreadyInUse(new EmailAlreadyInUseException("An account with this email already exists"));
+        }
+        return handleGenericException(ex);
     }
 
     @ExceptionHandler(PaperCenterAlreadyExistsException.class)

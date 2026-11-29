@@ -83,8 +83,14 @@ public class UserServiceImpl implements UserService {
             throw new UserAlreadyExistsException("User with email " + request.getEmail() + " already exists");
         }
 
-        if (userRepository.existsByNic(request.getNic())) {
-            log.warn("Registration rejected: NIC already registered (email: {})", request.getEmail());
+        // @NotBlank on the DTO should guarantee a value; checked again so a null never reaches
+        // the NIC lookup, where it would match every NIC-less row.
+        String nic = normalizeNic(request.getNic());
+        if (nic == null) {
+            throw new IllegalArgumentException("NIC is required");
+        }
+        if (userRepository.existsByNormalizedNic(nic)) {
+            log.warn("Registration rejected: NIC already registered");
             throw new NicAlreadyInUseException("An account with this NIC already exists");
         }
 
@@ -132,7 +138,7 @@ public class UserServiceImpl implements UserService {
                 .secondaryPhoneNumber(request.getSecondaryPhoneNumber())
                 .school(request.getSchool())
                 .address(request.getAddress())
-                .nic(request.getNic())
+                .nic(nic)
                 .paperWritingMode(paperWritingMode)
                 .paperCenter(paperCenterName)
                 .studyMedium(studyMedium)
@@ -438,11 +444,17 @@ public class UserServiceImpl implements UserService {
             user.setSecondaryPhoneNumber(request.getSecondaryPhoneNumber());
         }
         if (request.getNic() != null) {
-            if (userRepository.existsByNicAndIdNot(request.getNic(), user.getId())) {
+            // null means "leave unchanged"; a blank value is rejected rather than saved as "",
+            // which would collide on the unique index as soon as a second student blanked theirs.
+            String nic = normalizeNic(request.getNic());
+            if (nic == null) {
+                throw new IllegalArgumentException("NIC cannot be blank");
+            }
+            if (userRepository.existsByNormalizedNicAndIdNot(nic, user.getId())) {
                 log.warn("Update rejected for student {}: NIC already registered to another account", studentId);
                 throw new NicAlreadyInUseException("This NIC is already registered to another account");
             }
-            user.setNic(request.getNic());
+            user.setNic(nic);
         }
         if (request.getSchool() != null) {
             user.setSchool(request.getSchool());
@@ -466,6 +478,19 @@ public class UserServiceImpl implements UserService {
         user = userRepository.save(user);
         log.info("Updated student: {}", studentId);
         return userMapper.toPublicView(user);
+    }
+
+    /**
+     * Canonical form for storing and comparing NICs: trimmed and uppercased, so old-format NICs
+     * ending in v/x and values with stray whitespace can't slip past the duplicate check.
+     * Returns null for null or blank input.
+     */
+    static String normalizeNic(String nic) {
+        if (nic == null) {
+            return null;
+        }
+        String trimmed = nic.trim();
+        return trimmed.isEmpty() ? null : trimmed.toUpperCase(java.util.Locale.ROOT);
     }
 
     @Override
