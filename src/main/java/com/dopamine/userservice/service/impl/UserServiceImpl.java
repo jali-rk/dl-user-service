@@ -80,7 +80,7 @@ public class UserServiceImpl implements UserService {
         // Check if user already exists
         if (userRepository.existsByEmailIgnoreCaseAndNotDeleted(request.getEmail())) {
             log.warn("Registration rejected: email already registered");
-            throw new UserAlreadyExistsException("User with email " + request.getEmail() + " already exists");
+            throw new UserAlreadyExistsException("An account with this email already exists");
         }
 
         // Generate registration number from sequence
@@ -177,7 +177,7 @@ public class UserServiceImpl implements UserService {
 
         // Find user by email: What if two students are gonna use the same email? -> Handled by unique constraint on registration
         User user = userRepository.findByEmailIgnoreCaseAndNotDeleted(request.getEmail())
-                .orElseThrow(() -> new UserNotFoundException("User not found with email: " + request.getEmail()));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         if (user.isVerified()) {
             log.info("User {} is already verified", user.getId());
@@ -228,7 +228,7 @@ public class UserServiceImpl implements UserService {
 
         // Find user by email
         User user = userRepository.findByEmailIgnoreCaseAndNotDeleted(request.getEmail())
-                .orElseThrow(() -> new UserNotFoundException("User not found with email: " + request.getEmail()));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         // Check if user is already verified
         if (user.isVerified()) {
@@ -473,7 +473,7 @@ public class UserServiceImpl implements UserService {
         // Check if user already exists
         if (userRepository.existsByEmailIgnoreCaseAndNotDeleted(request.getEmail())) {
             log.warn("Registration rejected: email already registered");
-            throw new UserAlreadyExistsException("User with email " + request.getEmail() + " already exists");
+            throw new UserAlreadyExistsException("An account with this email already exists");
         }
 
         // Create admin user
@@ -569,7 +569,7 @@ public class UserServiceImpl implements UserService {
     public UserPublicView getUserByEmail(String email) {
         log.debug("Getting user by email");
         User user = userRepository.findByEmailIgnoreCaseAndNotDeleted(email)
-                .orElseThrow(() -> new UserNotFoundException("User not found with email: " + email));
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
         return userMapper.toPublicView(user);
     }
 

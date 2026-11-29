@@ -49,7 +49,6 @@ public class StudentController {
     public ResponseEntity<UserPublicView> verifyStudentCode(
             @Valid @RequestBody VerifyCodeRequest request) {
         log.info("Student verification request received");
-        log.info("Code: {}", request.getCode());
         UserPublicView user = userService.verifyStudentCode(request);
         return ResponseEntity.ok(user);
     }

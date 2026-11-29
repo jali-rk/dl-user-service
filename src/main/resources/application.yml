@@ -1,0 +1,21 @@
+# Settings shared by every profile (dev, sbx, prod, ...).
+# Sandbox runs with SPRING_PROFILES_ACTIVE=sbx and has no profile file of its
+# own, so anything that keeps personal data out of logs must live here.
+spring:
+  datasource:
+    hikari:
+      data-source-properties:
+        # Keep row values out of exception messages (and therefore logs).
+        # Without this, pgjdbc puts "Detail: Key (nic)=(...)" and the full
+        # "Batch entry N insert into users ... values (...)" into the error.
+        logServerErrorDetail: false
+  jpa:
+    # show-sql prints straight to stdout, bypassing the logger levels below.
+    show-sql: false
+
+logging:
+  level:
+    # Never log SQL statements or bound parameter values.
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: OFF
+    org.hibernate.type.descriptor.sql: OFF
