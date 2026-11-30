@@ -207,6 +207,21 @@ class UserServiceImplTest {
         }
 
         @Test
+        @DisplayName("Should reject a NIC that doesn't match the Sri Lankan format on registration")
+        void shouldRejectInvalidNicFormatOnRegistration() {
+            StudentRegistrationRequest request = TestDataBuilder.defaultStudentRegistrationRequest()
+                    .nic("12345")
+                    .build();
+            when(userRepository.existsByEmailIgnoreCaseAndNotDeleted(request.getEmail())).thenReturn(false);
+
+            assertThatThrownBy(() -> userService.registerStudent(request))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("valid NIC");
+            verify(userRepository, never()).existsByNormalizedNic(any());
+            verify(userRepository, never()).save(any(User.class));
+        }
+
+        @Test
         @DisplayName("Should convert email to lowercase")
         void shouldConvertEmailToLowercase() {
             // Given
@@ -645,6 +660,37 @@ class UserServiceImplTest {
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("NIC cannot be blank");
             verify(userRepository, never()).save(any(User.class));
+        }
+
+        @Test
+        @DisplayName("Should reject changing to a NIC that doesn't match the Sri Lankan format")
+        void shouldRejectInvalidNicFormatOnUpdate() {
+            UUID studentId = UUID.randomUUID();
+            User student = TestDataBuilder.verifiedStudent().id(studentId).build();
+            StudentUpdateRequest request = TestDataBuilder.defaultStudentUpdateRequest().nic("851234567A").build();
+
+            when(userRepository.findByIdAndNotDeleted(studentId)).thenReturn(Optional.of(student));
+
+            assertThatThrownBy(() -> userService.updateStudent(studentId, request))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("valid NIC");
+            verify(userRepository, never()).save(any(User.class));
+        }
+
+        @Test
+        @DisplayName("Should still save the profile when an existing invalid NIC is resubmitted unchanged")
+        void shouldAllowUnchangedLegacyInvalidNic() {
+            UUID studentId = UUID.randomUUID();
+            User student = TestDataBuilder.verifiedStudent().id(studentId).nic("legacy-123").build();
+            StudentUpdateRequest request = TestDataBuilder.defaultStudentUpdateRequest().nic("LEGACY-123").build();
+
+            when(userRepository.findByIdAndNotDeleted(studentId)).thenReturn(Optional.of(student));
+            when(userRepository.existsByNormalizedNicAndIdNot("LEGACY-123", studentId)).thenReturn(false);
+            when(userRepository.save(any(User.class))).thenReturn(student);
+
+            userService.updateStudent(studentId, request);
+
+            verify(userRepository).save(any(User.class));
         }
     }
 

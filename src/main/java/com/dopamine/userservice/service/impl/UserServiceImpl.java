@@ -12,6 +12,7 @@ import com.dopamine.userservice.repository.VerificationCodeRepository;
 import com.dopamine.userservice.service.EmailNotificationService;
 import com.dopamine.userservice.service.StudentCodeGeneratorService;
 import com.dopamine.userservice.service.UserService;
+import com.dopamine.userservice.util.SriLankaNicValidator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -88,6 +89,9 @@ public class UserServiceImpl implements UserService {
         String nic = normalizeNic(request.getNic());
         if (nic == null) {
             throw new IllegalArgumentException("NIC is required");
+        }
+        if (!SriLankaNicValidator.isValid(nic)) {
+            throw new IllegalArgumentException(INVALID_NIC_MESSAGE);
         }
         if (userRepository.existsByNormalizedNic(nic)) {
             log.warn("Registration rejected: NIC already registered");
@@ -450,6 +454,13 @@ public class UserServiceImpl implements UserService {
             if (nic == null) {
                 throw new IllegalArgumentException("NIC cannot be blank");
             }
+            // Only validate the format when the NIC actually changes. The edit form always resends
+            // the NIC, so a student whose stored NIC predates this check could otherwise never
+            // save any other profile change.
+            boolean nicChanged = !nic.equals(normalizeNic(user.getNic()));
+            if (nicChanged && !SriLankaNicValidator.isValid(nic)) {
+                throw new IllegalArgumentException(INVALID_NIC_MESSAGE);
+            }
             if (userRepository.existsByNormalizedNicAndIdNot(nic, user.getId())) {
                 log.warn("Update rejected for student {}: NIC already registered to another account", studentId);
                 throw new NicAlreadyInUseException("This NIC is already registered to another account");
@@ -485,6 +496,9 @@ public class UserServiceImpl implements UserService {
      * ending in v/x and values with stray whitespace can't slip past the duplicate check.
      * Returns null for null or blank input.
      */
+    static final String INVALID_NIC_MESSAGE =
+            "Please enter a valid NIC number (e.g. 851234567V or 198512345678)";
+
     static String normalizeNic(String nic) {
         if (nic == null) {
             return null;
