@@ -9,6 +9,8 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import static org.hamcrest.Matchers.containsStringIgnoringCase;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -58,20 +60,22 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("NicAlreadyInUseException returns 409 NIC_ALREADY_IN_USE")
-    void nicAlreadyInUseMapsTo409() throws Exception {
+    @DisplayName("NicAlreadyInUseException returns a generic 400 that doesn't reveal the NIC is registered")
+    void nicAlreadyInUseReturnsGenericError() throws Exception {
         mockMvc.perform(get("/nic-in-use"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("NIC_ALREADY_IN_USE"))
-                .andExpect(jsonPath("$.message").value("An account with this NIC already exists"));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_USER_DETAILS"))
+                .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.INVALID_USER_DETAILS_MESSAGE))
+                .andExpect(jsonPath("$.message").value(not(containsStringIgnoringCase("NIC"))));
     }
 
     @Test
-    @DisplayName("ux_users_nic violation returns 409 NIC_ALREADY_IN_USE")
-    void nicConstraintViolationMapsTo409() throws Exception {
+    @DisplayName("ux_users_nic violation returns the same generic 400")
+    void nicConstraintViolationReturnsGenericError() throws Exception {
         mockMvc.perform(get("/nic-constraint"))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("NIC_ALREADY_IN_USE"));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_USER_DETAILS"))
+                .andExpect(jsonPath("$.message").value(GlobalExceptionHandler.INVALID_USER_DETAILS_MESSAGE));
     }
 
     @Test

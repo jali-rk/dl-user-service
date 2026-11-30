@@ -139,19 +139,29 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
+    /**
+     * Response sent to the client when a NIC is already registered.
+     * Deliberately generic: saying "this NIC is already registered" (or answering 409) would let
+     * anyone check whether a given NIC has an account. The specific reason is only in the server log.
+     */
+    static final String INVALID_USER_DETAILS_CODE = "INVALID_USER_DETAILS";
+    static final String INVALID_USER_DETAILS_MESSAGE =
+            "We couldn't process your details. Please check the information you entered and try again.";
+
     @ExceptionHandler(NicAlreadyInUseException.class)
     public ResponseEntity<ErrorObject> handleNicAlreadyInUse(NicAlreadyInUseException ex) {
         log.warn("NIC already in use: {}", ex.getMessage());
         ErrorObject error = ErrorObject.builder()
-                .code("NIC_ALREADY_IN_USE")
-                .message(ex.getMessage())
+                .code(INVALID_USER_DETAILS_CODE)
+                .message(INVALID_USER_DETAILS_MESSAGE)
                 .build();
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
     }
 
     /**
      * Safety net for known unique-constraint violations that slip past the service-level checks
-     * (e.g. two concurrent registrations with the same NIC). Only those map to 409; any other
+     * (e.g. two concurrent registrations with the same NIC). The NIC constraint gets the same
+     * generic 400 as the service-level check; the email constraint maps to 409. Any other
      * integrity violation (NOT NULL, foreign key, unknown constraint) is a bug or bad request and
      * goes to the generic 500 so it isn't hidden as a "conflict".
      *
