@@ -12,6 +12,7 @@ import com.dopamine.userservice.repository.VerificationCodeRepository;
 import com.dopamine.userservice.service.EmailNotificationService;
 import com.dopamine.userservice.service.StudentCodeGeneratorService;
 import com.dopamine.userservice.service.UserService;
+import com.dopamine.userservice.util.SriLankaNicValidator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -83,6 +84,20 @@ public class UserServiceImpl implements UserService {
             throw new UserAlreadyExistsException("User with email " + request.getEmail() + " already exists");
         }
 
+        // @NotBlank on the DTO should guarantee a value; checked again so a null never reaches
+        // the NIC lookup, where it would match every NIC-less row.
+        String nic = normalizeNic(request.getNic());
+        if (nic == null) {
+            throw new IllegalArgumentException("NIC is required");
+        }
+        if (!SriLankaNicValidator.isValid(nic)) {
+            throw new IllegalArgumentException(INVALID_NIC_MESSAGE);
+        }
+        if (userRepository.existsByNormalizedNic(nic)) {
+            log.warn("Registration rejected: NIC already registered");
+            throw new NicAlreadyInUseException("An account with this NIC already exists");
+        }
+
         // Generate registration number from sequence
         String registrationNumber = studentCodeGeneratorService.generateStudentCode();
         log.debug("Generated registration number: {}", registrationNumber);
@@ -127,7 +142,7 @@ public class UserServiceImpl implements UserService {
                 .secondaryPhoneNumber(request.getSecondaryPhoneNumber())
                 .school(request.getSchool())
                 .address(request.getAddress())
-                .nic(request.getNic())
+                .nic(nic)
                 .paperWritingMode(paperWritingMode)
                 .paperCenter(paperCenterName)
                 .studyMedium(studyMedium)
@@ -433,7 +448,24 @@ public class UserServiceImpl implements UserService {
             user.setSecondaryPhoneNumber(request.getSecondaryPhoneNumber());
         }
         if (request.getNic() != null) {
-            user.setNic(request.getNic());
+            // null means "leave unchanged"; a blank value is rejected rather than saved as "",
+            // which would collide on the unique index as soon as a second student blanked theirs.
+            String nic = normalizeNic(request.getNic());
+            if (nic == null) {
+                throw new IllegalArgumentException("NIC cannot be blank");
+            }
+            // Only validate the format when the NIC actually changes. The edit form always resends
+            // the NIC, so a student whose stored NIC predates this check could otherwise never
+            // save any other profile change.
+            boolean nicChanged = !nic.equals(normalizeNic(user.getNic()));
+            if (nicChanged && !SriLankaNicValidator.isValid(nic)) {
+                throw new IllegalArgumentException(INVALID_NIC_MESSAGE);
+            }
+            if (userRepository.existsByNormalizedNicAndIdNot(nic, user.getId())) {
+                log.warn("Update rejected for student {}: NIC already registered to another account", studentId);
+                throw new NicAlreadyInUseException("This NIC is already registered to another account");
+            }
+            user.setNic(nic);
         }
         if (request.getSchool() != null) {
             user.setSchool(request.getSchool());
@@ -457,6 +489,22 @@ public class UserServiceImpl implements UserService {
         user = userRepository.save(user);
         log.info("Updated student: {}", studentId);
         return userMapper.toPublicView(user);
+    }
+
+    /**
+     * Canonical form for storing and comparing NICs: trimmed and uppercased, so old-format NICs
+     * ending in v/x and values with stray whitespace can't slip past the duplicate check.
+     * Returns null for null or blank input.
+     */
+    static final String INVALID_NIC_MESSAGE =
+            "Please enter a valid NIC number (e.g. 851234567V or 198512345678)";
+
+    static String normalizeNic(String nic) {
+        if (nic == null) {
+            return null;
+        }
+        String trimmed = nic.trim();
+        return trimmed.isEmpty() ? null : trimmed.toUpperCase(java.util.Locale.ROOT);
     }
 
     @Override

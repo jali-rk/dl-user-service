@@ -2,6 +2,7 @@ package com.dopamine.userservice.exception;
 
 import com.dopamine.userservice.dto.ErrorObject;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
@@ -136,6 +137,50 @@ public class GlobalExceptionHandler {
                 .message(ex.getMessage())
                 .build();
         return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+    }
+
+    /**
+     * Response sent to the client when a NIC is already registered.
+     * Deliberately generic: saying "this NIC is already registered" (or answering 409) would let
+     * anyone check whether a given NIC has an account. The specific reason is only in the server log.
+     */
+    static final String INVALID_USER_DETAILS_CODE = "INVALID_USER_DETAILS";
+    static final String INVALID_USER_DETAILS_MESSAGE =
+            "We couldn't process your details. Please check the information you entered and try again.";
+
+    @ExceptionHandler(NicAlreadyInUseException.class)
+    public ResponseEntity<ErrorObject> handleNicAlreadyInUse(NicAlreadyInUseException ex) {
+        log.warn("NIC already in use: {}", ex.getMessage());
+        ErrorObject error = ErrorObject.builder()
+                .code(INVALID_USER_DETAILS_CODE)
+                .message(INVALID_USER_DETAILS_MESSAGE)
+                .build();
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(error);
+    }
+
+    /**
+     * Safety net for known unique-constraint violations that slip past the service-level checks
+     * (e.g. two concurrent registrations with the same NIC). The NIC constraint gets the same
+     * generic 400 as the service-level check; the email constraint maps to 409. Any other
+     * integrity violation (NOT NULL, foreign key, unknown constraint) is a bug or bad request and
+     * goes to the generic 500 so it isn't hidden as a "conflict".
+     *
+     * Constraint names come from the Flyway migrations: ux_users_nic (V7) and
+     * idx_users_email_unique (V1). The database message is not logged because it contains the
+     * conflicting value (the NIC or email).
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorObject> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
+        String detail = ex.getMostSpecificCause().getMessage();
+        if (detail != null && detail.contains("ux_users_nic")) {
+            log.warn("NIC unique constraint (ux_users_nic) violated");
+            return handleNicAlreadyInUse(new NicAlreadyInUseException("An account with this NIC already exists"));
+        }
+        if (detail != null && detail.contains("idx_users_email_unique")) {
+            log.warn("Email unique constraint (idx_users_email_unique) violated");
+            return handleEmailAlreadyInUse(new EmailAlreadyInUseException("An account with this email already exists"));
+        }
+        return handleGenericException(ex);
     }
 
     @ExceptionHandler(PaperCenterAlreadyExistsException.class)

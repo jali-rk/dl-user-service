@@ -84,6 +84,24 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     boolean existsByCodeNumberAndNotDeleted(@Param("codeNumber") String codeNumber);
 
     /**
+     * Check if any user (including soft-deleted ones) holds the given NIC.
+     * Deliberately not filtered by deletedAt: the ux_users_nic unique index covers all rows,
+     * so a soft-deleted user's NIC still cannot be reused.
+     *
+     * The stored value is trimmed and uppercased before comparing, so rows saved before NICs were
+     * normalised (e.g. "123456789v" or with stray spaces) still match. Callers must pass an
+     * already-normalised, non-null NIC.
+     */
+    @Query("SELECT CASE WHEN COUNT(u) > 0 THEN true ELSE false END FROM User u WHERE UPPER(TRIM(u.nic)) = :nic")
+    boolean existsByNormalizedNic(@Param("nic") String nic);
+
+    /**
+     * Same as {@link #existsByNormalizedNic(String)} but ignores the given user, for profile updates.
+     */
+    @Query("SELECT CASE WHEN COUNT(u) > 0 THEN true ELSE false END FROM User u WHERE UPPER(TRIM(u.nic)) = :nic AND u.id <> :id")
+    boolean existsByNormalizedNicAndIdNot(@Param("nic") String nic, @Param("id") UUID id);
+
+    /**
      * Get the next value from the student code number sequence.
      */
     @Query(value = "SELECT nextval('student_code_number_seq')", nativeQuery = true)
