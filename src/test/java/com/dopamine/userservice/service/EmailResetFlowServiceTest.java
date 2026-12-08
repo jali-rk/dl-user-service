@@ -75,7 +75,7 @@ class EmailResetFlowServiceTest {
         UUID userId = UUID.randomUUID();
         User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
 
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
 
         EmailResetRequest req = EmailResetRequest.builder()
@@ -120,7 +120,7 @@ class EmailResetFlowServiceTest {
         UUID userId = UUID.randomUUID();
         User user = TestDataBuilder.verifiedStudent().id(userId).email("real-old@example.com").build();
 
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
 
         EmailResetRequest req = EmailResetRequest.builder()
                 .userId(userId)
@@ -141,7 +141,7 @@ class EmailResetFlowServiceTest {
         User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
         User other = TestDataBuilder.verifiedStudent().id(UUID.randomUUID()).email("new@example.com").build();
 
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.of(other));
 
         EmailResetRequest req = EmailResetRequest.builder()
@@ -154,6 +154,50 @@ class EmailResetFlowServiceTest {
                 .isInstanceOf(EmailAlreadyInUseException.class);
 
         verify(emailResetTokenRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("requestEmailReset should 429 when the last request was under a minute ago")
+    void requestEmailResetShould429WithinCooldown() {
+        UUID userId = UUID.randomUUID();
+        User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
+
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
+        when(emailChangeHistoryRepository.existsByUserIdAndEventAndCreatedAtAfter(
+                eq(userId), eq(com.dopamine.userservice.domain.EmailChangeEvent.REQUESTED), any()))
+                .thenReturn(true);
+
+        EmailResetRequest req = EmailResetRequest.builder()
+                .userId(userId).oldEmail("old@example.com").newEmail("new@example.com").build();
+
+        assertThatThrownBy(() -> userService.requestEmailReset(req))
+                .isInstanceOf(com.dopamine.userservice.exception.TooManyRequestsException.class);
+        verify(emailResetTokenRepository, never()).deleteUnusedByUserId(any());
+        verify(emailResetTokenRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("requestEmailReset should trim and lowercase both emails")
+    void requestEmailResetShouldNormalizeEmails() {
+        UUID userId = UUID.randomUUID();
+        User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
+
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
+
+        EmailResetRequest req = EmailResetRequest.builder()
+                .userId(userId).oldEmail(" Old@Example.com ").newEmail("  New@Example.COM ").build();
+        userService.requestEmailReset(req);
+
+        ArgumentCaptor<EmailResetToken> tokenCaptor = ArgumentCaptor.forClass(EmailResetToken.class);
+        verify(emailResetTokenRepository).save(tokenCaptor.capture());
+        assertThat(tokenCaptor.getValue().getOldEmail()).isEqualTo("old@example.com");
+        assertThat(tokenCaptor.getValue().getNewEmail()).isEqualTo("new@example.com");
+
+        ArgumentCaptor<com.dopamine.userservice.domain.EmailChangeHistory> historyCaptor =
+                ArgumentCaptor.forClass(com.dopamine.userservice.domain.EmailChangeHistory.class);
+        verify(emailChangeHistoryRepository).save(historyCaptor.capture());
+        assertThat(historyCaptor.getValue().getNewEmail()).isEqualTo("new@example.com");
     }
 
     @Test

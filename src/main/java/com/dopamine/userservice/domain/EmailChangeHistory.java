@@ -22,6 +22,10 @@ public class EmailChangeHistory {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
+    /** Insertion order, assigned by the database; breaks created_at ties. */
+    @Column(name = "seq", insertable = false, updatable = false)
+    private Long seq;
+
     @Column(name = "user_id", nullable = false, updatable = false)
     private UUID userId;
 

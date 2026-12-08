@@ -835,15 +835,27 @@ public class UserServiceImpl implements UserService {
     public EmailResetResponse requestEmailReset(EmailResetRequest request) {
         log.info("Email reset requested for userId={} oldEmail={} newEmail={}", request.getUserId(), request.getOldEmail(), request.getNewEmail());
 
-        User user = userRepository.findByIdAndNotDeleted(request.getUserId())
+        String oldEmail = normalizeEmail(request.getOldEmail());
+        String newEmail = normalizeEmail(request.getNewEmail());
+
+        // Lock the user row: concurrent requests (e.g. a double-click) run one after
+        // another, so the second sees the first's link and history row.
+        User user = userRepository.findByIdAndNotDeletedForUpdate(request.getUserId())
                 .orElseThrow(() -> new UserNotFoundException("User not found"));
 
-        if (user.getEmail() == null || request.getOldEmail() == null || !user.getEmail().equalsIgnoreCase(request.getOldEmail())) {
+        if (user.getEmail() == null || oldEmail == null || !user.getEmail().equalsIgnoreCase(oldEmail)) {
             throw new UserNotFoundException("User not found");
         }
 
+        // Each request emails an address the student typed: limit how often.
+        Instant cooldownStart = Instant.now().minus(ApplicationConstants.EmailReset.EMAIL_RESET_REQUEST_COOLDOWN);
+        if (emailChangeHistoryRepository.existsByUserIdAndEventAndCreatedAtAfter(
+                user.getId(), EmailChangeEvent.REQUESTED, cooldownStart)) {
+            throw new TooManyRequestsException("Please wait a minute before requesting another email change link");
+        }
+
         // Ensure newEmail is not used by another user (case-insensitive)
-        var existing = userRepository.findByEmailIgnoreCaseAndNotDeleted(request.getNewEmail());
+        var existing = userRepository.findByEmailIgnoreCaseAndNotDeleted(newEmail);
         if (existing.isPresent() && !existing.get().getId().equals(user.getId())) {
             throw new EmailAlreadyInUseException("Email already in use");
         }
@@ -862,8 +874,8 @@ public class UserServiceImpl implements UserService {
 
         EmailResetToken tokenEntity = EmailResetToken.builder()
                 .userId(user.getId())
-                .oldEmail(request.getOldEmail())
-                .newEmail(request.getNewEmail())
+                .oldEmail(oldEmail)
+                .newEmail(newEmail)
                 .tokenId(tokenId)
                 .tokenHash(secretHash)
                 .expiresAt(Instant.now().plus(ApplicationConstants.EmailReset.EMAIL_RESET_TOKEN_EXPIRY))
@@ -871,7 +883,7 @@ public class UserServiceImpl implements UserService {
                 .build();
 
         emailResetTokenRepository.save(tokenEntity);
-        recordEmailChange(user.getId(), request.getOldEmail(), request.getNewEmail(), EmailChangeEvent.REQUESTED);
+        recordEmailChange(user.getId(), oldEmail, newEmail, EmailChangeEvent.REQUESTED);
 
         // Token format consistent with password reset: {tokenId}.{secret}
         String combinedToken = tokenId + "." + secret;
@@ -934,6 +946,10 @@ public class UserServiceImpl implements UserService {
         return EmailResetConfirmResponse.builder()
                 .newEmail(user.getEmail())
                 .build();
+    }
+
+    private static String normalizeEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase();
     }
 
     private void recordEmailChange(UUID userId, String oldEmail, String newEmail, EmailChangeEvent event) {

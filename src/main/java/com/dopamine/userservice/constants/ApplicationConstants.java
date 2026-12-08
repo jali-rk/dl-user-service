@@ -109,5 +109,10 @@ public final class ApplicationConstants {
          * Expiry duration for email reset tokens (1 hour)
          */
         public static final Duration EMAIL_RESET_TOKEN_EXPIRY = Duration.ofHours(1);
+
+        /**
+         * Minimum gap between two email change requests by the same user
+         */
+        public static final Duration EMAIL_RESET_REQUEST_COOLDOWN = Duration.ofSeconds(60);
     }
 }
