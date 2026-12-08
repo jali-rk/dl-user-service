@@ -1,10 +1,13 @@
 package com.dopamine.userservice.controller;
 
 import com.dopamine.userservice.base.BaseIntegrationTest;
+import com.dopamine.userservice.domain.EmailChangeEvent;
+import com.dopamine.userservice.domain.EmailChangeHistory;
 import com.dopamine.userservice.domain.EmailResetToken;
 import com.dopamine.userservice.domain.User;
 import com.dopamine.userservice.domain.VerificationCode;
 import com.dopamine.userservice.dto.CredentialsValidationRequest;
+import com.dopamine.userservice.repository.EmailChangeHistoryRepository;
 import com.dopamine.userservice.repository.EmailResetTokenRepository;
 import com.dopamine.userservice.repository.UserRepository;
 import com.dopamine.userservice.repository.VerificationCodeRepository;
@@ -12,12 +15,14 @@ import com.dopamine.userservice.util.TestDataBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.hamcrest.Matchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -37,6 +42,12 @@ class InternalAuthControllerIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private EmailResetTokenRepository emailResetTokenRepository;
+
+    @Autowired
+    private EmailChangeHistoryRepository emailChangeHistoryRepository;
+
+    @Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     @Autowired
     private BCryptPasswordEncoder passwordEncoder;
@@ -313,6 +324,59 @@ class InternalAuthControllerIntegrationTest extends BaseIntegrationTest {
         // Then: user email actually updated
         User updated = userRepository.findById(user.getId()).orElseThrow();
         assertThat(updated.getEmail()).isEqualTo("new@example.com");
+    }
+
+    @Test
+    @DisplayName("Should replace a pending email-change link, limit request rate and trace every attempt")
+    void shouldReplacePendingLinkAndTraceAttempts() throws Exception {
+        User user = userRepository.save(TestDataBuilder.verifiedStudent().id(null).email("old@example.com").build());
+
+        assertThat(requestEmailChange(user, "first@example.com").getStatus()).isEqualTo(200);
+
+        // Immediate retry is refused (cooldown)
+        assertThat(requestEmailChange(user, "first@example.com").getStatus()).isEqualTo(429);
+
+        // Pretend the first request was 2 minutes ago, then ask again (typed with capitals)
+        emailChangeHistoryRepository.flush();
+        jdbcTemplate.update("UPDATE email_change_history SET created_at = created_at - INTERVAL '2 minutes' WHERE user_id = ?",
+                user.getId());
+        var second = requestEmailChange(user, "Second@Example.COM");
+        assertThat(second.getStatus()).isEqualTo(200);
+        String token = second.getContentAsString().replaceAll(".*\"token\"\\s*:\\s*\"([^\"]+)\".*", "$1");
+
+        // The test transaction never commits, so flush to hit the
+        // one-pending-link-per-user unique index the way a real commit does.
+        emailResetTokenRepository.flush();
+
+        // Only the latest link is left, still unclicked
+        List<EmailResetToken> tokens = emailResetTokenRepository.findAll();
+        assertThat(tokens).singleElement().satisfies(t -> {
+            assertThat(t.getNewEmail()).isEqualTo("second@example.com");
+            assertThat(t.isUsed()).isFalse();
+        });
+
+        mockMvc.perform(post("/internal/auth/email-reset/confirm")
+                .header("X-Service-Token", serviceToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(String.format("{\"token\": \"%s\"}", token)))
+                .andExpect(status().isOk());
+
+        List<EmailChangeHistory> history = emailChangeHistoryRepository.findByUserIdOrderBySeqAsc(user.getId());
+        assertThat(history).extracting(EmailChangeHistory::getEvent, EmailChangeHistory::getNewEmail)
+                .containsExactly(
+                        tuple(EmailChangeEvent.REQUESTED, "first@example.com"),
+                        tuple(EmailChangeEvent.REQUESTED, "second@example.com"),
+                        tuple(EmailChangeEvent.CONFIRMED, "second@example.com"));
+    }
+
+    private org.springframework.mock.web.MockHttpServletResponse requestEmailChange(User user, String newEmail) throws Exception {
+        return mockMvc.perform(post("/internal/auth/email-reset/request")
+                        .header("X-Service-Token", serviceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(String.format("""
+                            {"userId": "%s", "oldEmail": "old@example.com", "newEmail": "%s"}
+                            """, user.getId(), newEmail)))
+                .andReturn().getResponse();
     }
 
     @Test

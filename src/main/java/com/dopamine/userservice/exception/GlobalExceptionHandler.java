@@ -138,6 +138,16 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
+    @ExceptionHandler(TooManyRequestsException.class)
+    public ResponseEntity<ErrorObject> handleTooManyRequests(TooManyRequestsException ex) {
+        log.warn("Too many requests: {}", ex.getMessage());
+        ErrorObject error = ErrorObject.builder()
+                .code("TOO_MANY_REQUESTS")
+                .message(ex.getMessage())
+                .build();
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(error);
+    }
+
     @ExceptionHandler(PaperCenterAlreadyExistsException.class)
     public ResponseEntity<ErrorObject> handlePaperCenterAlreadyExists(PaperCenterAlreadyExistsException ex) {
         log.warn("Paper center already exists: {}", ex.getMessage());
