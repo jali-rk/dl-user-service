@@ -221,7 +221,7 @@ class EmailResetFlowServiceTest {
 
         when(emailResetTokenRepository.findValidByTokenId(eq(tokenId), any())).thenReturn(Optional.of(tokenEntity));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
 
         String combined = tokenId + "." + secret;
 
@@ -259,11 +259,43 @@ class EmailResetFlowServiceTest {
                 .build();
 
         when(emailResetTokenRepository.findValidByTokenId(eq(tokenId), any())).thenReturn(Optional.of(tokenEntity));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId))
+                .thenReturn(Optional.of(TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build()));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com"))
                 .thenReturn(Optional.of(TestDataBuilder.verifiedStudent().id(otherId).email("new@example.com").build()));
 
         assertThatThrownBy(() -> userService.confirmEmailReset(EmailResetConfirmRequest.builder().token(tokenId + "." + secret).build()))
                 .isInstanceOf(EmailAlreadyInUseException.class);
+    }
+
+    @Test
+    @DisplayName("confirmEmailReset should 400 when a new request replaced the link while waiting for the lock")
+    void confirmEmailResetShould400WhenLinkReplacedWhileWaiting() {
+        UUID userId = UUID.randomUUID();
+        String secret = "test-secret";
+        UUID tokenId = UUID.randomUUID();
+        EmailResetToken tokenEntity = EmailResetToken.builder()
+                .id(UUID.randomUUID())
+                .userId(userId)
+                .oldEmail("old@example.com")
+                .newEmail("new@example.com")
+                .tokenId(tokenId)
+                .tokenHash(passwordEncoder.encode(secret))
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .used(false)
+                .build();
+
+        // Found before the lock, gone after it
+        when(emailResetTokenRepository.findValidByTokenId(eq(tokenId), any()))
+                .thenReturn(Optional.of(tokenEntity))
+                .thenReturn(Optional.empty());
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId))
+                .thenReturn(Optional.of(TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build()));
+
+        assertThatThrownBy(() -> userService.confirmEmailReset(EmailResetConfirmRequest.builder().token(tokenId + "." + secret).build()))
+                .isInstanceOf(com.dopamine.userservice.exception.InvalidEmailResetTokenException.class);
+        verify(userRepository, never()).save(any());
+        verify(emailChangeHistoryRepository, never()).save(any());
     }
 }
 

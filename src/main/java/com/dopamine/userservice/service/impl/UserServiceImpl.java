@@ -922,14 +922,21 @@ public class UserServiceImpl implements UserService {
             throw new InvalidEmailResetTokenException("Invalid or expired email reset token");
         }
 
+        // Lock the user row first, same as requestEmailReset, so a request and a
+        // confirm for the same user run one after another.
+        User user = userRepository.findByIdAndNotDeletedForUpdate(tokenEntity.getUserId())
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
+
+        // A request that finished while we waited for the lock may have replaced this link.
+        if (emailResetTokenRepository.findValidByTokenId(tokenId, Instant.now()).isEmpty()) {
+            throw new InvalidEmailResetTokenException("Invalid or expired email reset token");
+        }
+
         // Race-condition protection: ensure new email is still unique
         var existing = userRepository.findByEmailIgnoreCaseAndNotDeleted(tokenEntity.getNewEmail());
         if (existing.isPresent() && !existing.get().getId().equals(tokenEntity.getUserId())) {
             throw new EmailAlreadyInUseException("Email already in use");
         }
-
-        User user = userRepository.findByIdAndNotDeleted(tokenEntity.getUserId())
-                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         // Optional: ensure old email still matches what's stored on user to avoid stale tokens applying to a changed account
         if (user.getEmail() == null || !user.getEmail().equalsIgnoreCase(tokenEntity.getOldEmail())) {

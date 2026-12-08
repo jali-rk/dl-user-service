@@ -17,9 +17,6 @@ import java.util.UUID;
 @Repository
 public interface EmailResetTokenRepository extends JpaRepository<EmailResetToken, UUID> {
 
-    @Query("SELECT ert FROM EmailResetToken ert WHERE ert.userId = :userId AND ert.used = false")
-    Optional<EmailResetToken> findActiveByUserId(@Param("userId") UUID userId);
-
     /**
      * Removes the student's pending (unclicked) link. Runs immediately, unlike a
      * queued entity change, so it happens before the new link is inserted.
