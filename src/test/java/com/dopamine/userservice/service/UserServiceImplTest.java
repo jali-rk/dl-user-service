@@ -66,6 +66,9 @@ class UserServiceImplTest {
     @Mock 
     private PaperCenterRepository paperCenterRepository;
 
+    @Mock
+    private com.dopamine.userservice.repository.EmailChangeHistoryRepository emailChangeHistoryRepository;
+
     @InjectMocks
     private UserServiceImpl userService;
 
@@ -80,7 +83,8 @@ class UserServiceImplTest {
                 passwordEncoder,
                 studentCodeGeneratorService,
                 emailNotificationService,
-                paperCenterRepository 
+                paperCenterRepository,
+                emailChangeHistoryRepository
         );
     }
 

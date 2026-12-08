@@ -5,6 +5,7 @@ import com.dopamine.userservice.domain.*;
 import com.dopamine.userservice.dto.*;
 import com.dopamine.userservice.exception.*;
 import com.dopamine.userservice.mapper.UserMapper;
+import com.dopamine.userservice.repository.EmailChangeHistoryRepository;
 import com.dopamine.userservice.repository.EmailResetTokenRepository;
 import com.dopamine.userservice.repository.PasswordResetTokenRepository;
 import com.dopamine.userservice.repository.UserRepository;
@@ -49,6 +50,7 @@ public class UserServiceImpl implements UserService {
     private final StudentCodeGeneratorService studentCodeGeneratorService;
     private final EmailNotificationService emailNotificationService;
     private final PaperCenterRepository paperCenterRepository;
+    private final EmailChangeHistoryRepository emailChangeHistoryRepository;
 
     public UserServiceImpl(
             UserRepository userRepository,
@@ -59,7 +61,8 @@ public class UserServiceImpl implements UserService {
             BCryptPasswordEncoder passwordEncoder,
             StudentCodeGeneratorService studentCodeGeneratorService,
             EmailNotificationService emailNotificationService,
-            PaperCenterRepository paperCenterRepository
+            PaperCenterRepository paperCenterRepository,
+            EmailChangeHistoryRepository emailChangeHistoryRepository
     ) {
         this.userRepository = userRepository;
         this.verificationCodeRepository = verificationCodeRepository;
@@ -70,6 +73,7 @@ public class UserServiceImpl implements UserService {
         this.studentCodeGeneratorService = studentCodeGeneratorService;
         this.emailNotificationService = emailNotificationService;
         this.paperCenterRepository = paperCenterRepository;
+        this.emailChangeHistoryRepository = emailChangeHistoryRepository;
     }
 
     @Override
@@ -844,11 +848,9 @@ public class UserServiceImpl implements UserService {
             throw new EmailAlreadyInUseException("Email already in use");
         }
 
-        // Invalidate any existing active token for this user
-        emailResetTokenRepository.findActiveByUserId(user.getId()).ifPresent(active -> {
-            active.markAsUsed();
-            emailResetTokenRepository.save(active);
-        });
+        // Replace any pending link: a student has at most one unclicked link.
+        // The delete runs immediately, before the new link is inserted.
+        emailResetTokenRepository.deleteUnusedByUserId(user.getId());
 
         UUID tokenId = UUID.randomUUID();
 
@@ -869,6 +871,7 @@ public class UserServiceImpl implements UserService {
                 .build();
 
         emailResetTokenRepository.save(tokenEntity);
+        recordEmailChange(user.getId(), request.getOldEmail(), request.getNewEmail(), EmailChangeEvent.REQUESTED);
 
         // Token format consistent with password reset: {tokenId}.{secret}
         String combinedToken = tokenId + "." + secret;
@@ -926,9 +929,19 @@ public class UserServiceImpl implements UserService {
 
         tokenEntity.markAsUsed();
         emailResetTokenRepository.save(tokenEntity);
+        recordEmailChange(user.getId(), tokenEntity.getOldEmail(), user.getEmail(), EmailChangeEvent.CONFIRMED);
 
         return EmailResetConfirmResponse.builder()
                 .newEmail(user.getEmail())
                 .build();
+    }
+
+    private void recordEmailChange(UUID userId, String oldEmail, String newEmail, EmailChangeEvent event) {
+        emailChangeHistoryRepository.save(EmailChangeHistory.builder()
+                .userId(userId)
+                .oldEmail(oldEmail)
+                .newEmail(newEmail)
+                .event(event)
+                .build());
     }
 }

@@ -44,6 +44,7 @@ class EmailResetFlowServiceTest {
     @Mock private com.dopamine.userservice.service.StudentCodeGeneratorService studentCodeGeneratorService;
     @Mock private com.dopamine.userservice.service.EmailNotificationService emailNotificationService;
     @Mock private PaperCenterRepository paperCenterRepository; 
+    @Mock private com.dopamine.userservice.repository.EmailChangeHistoryRepository emailChangeHistoryRepository;
 
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
@@ -63,7 +64,8 @@ class EmailResetFlowServiceTest {
                 passwordEncoder,
                 studentCodeGeneratorService,
                 emailNotificationService,
-                paperCenterRepository 
+                paperCenterRepository,
+                emailChangeHistoryRepository
         );
     }
 
@@ -75,7 +77,6 @@ class EmailResetFlowServiceTest {
 
         when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
-        when(emailResetTokenRepository.findActiveByUserId(userId)).thenReturn(Optional.empty());
 
         EmailResetRequest req = EmailResetRequest.builder()
                 .userId(userId)
@@ -99,6 +100,14 @@ class EmailResetFlowServiceTest {
         assertThat(saved.getTokenId()).isNotNull();
         assertThat(saved.getTokenHash()).isNotBlank();
         assertThat(saved.getExpiresAt()).isAfter(Instant.now());
+
+        // Pending link replaced, attempt traced
+        verify(emailResetTokenRepository).deleteUnusedByUserId(userId);
+        ArgumentCaptor<com.dopamine.userservice.domain.EmailChangeHistory> historyCaptor =
+                ArgumentCaptor.forClass(com.dopamine.userservice.domain.EmailChangeHistory.class);
+        verify(emailChangeHistoryRepository).save(historyCaptor.capture());
+        assertThat(historyCaptor.getValue().getEvent()).isEqualTo(com.dopamine.userservice.domain.EmailChangeEvent.REQUESTED);
+        assertThat(historyCaptor.getValue().getNewEmail()).isEqualTo("new@example.com");
 
         // Ensure returned secret matches stored hash
         String secret = EmailResetFlowTestData.secret(res.getToken());
