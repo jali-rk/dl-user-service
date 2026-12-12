@@ -6,6 +6,8 @@ import com.dopamine.userservice.domain.UserStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -37,6 +39,14 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      */
     @Query("SELECT u FROM User u WHERE u.id = :id AND u.deletedAt IS NULL")
     Optional<User> findByIdAndNotDeleted(@Param("id") UUID id);
+
+    /**
+     * Same as findByIdAndNotDeleted but locks the row until the transaction ends,
+     * so concurrent requests for the same user run one after another.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT u FROM User u WHERE u.id = :id AND u.deletedAt IS NULL")
+    Optional<User> findByIdAndNotDeletedForUpdate(@Param("id") UUID id);
 
     /**
      * Find all users by role, excluding soft-deleted users.
@@ -101,6 +111,18 @@ public interface UserRepository extends JpaRepository<User, UUID> {
            "AND u.status = com.dopamine.userservice.domain.UserStatus.ACTIVE " +
            "AND u.isVerified = true")
     List<User> findByIdsAndNotDeleted(@Param("ids") List<UUID> ids);
+
+    /**
+     * Find users by email in bulk (case-insensitive), excluding soft-deleted users.
+     * Callers must pass lower-cased emails.
+     *
+     * IMPORTANT: Same filter as findByIdsAndNotDeleted - status = ACTIVE and isVerified = true.
+     */
+    @Query("SELECT u FROM User u WHERE LOWER(u.email) IN :emails " +
+           "AND u.deletedAt IS NULL " +
+           "AND u.status = com.dopamine.userservice.domain.UserStatus.ACTIVE " +
+           "AND u.isVerified = true")
+    List<User> findByEmailsAndNotDeleted(@Param("emails") List<String> emails);
 
     /**
      * Search students with optional filters.

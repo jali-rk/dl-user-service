@@ -5,6 +5,7 @@ import com.dopamine.userservice.domain.*;
 import com.dopamine.userservice.dto.*;
 import com.dopamine.userservice.exception.*;
 import com.dopamine.userservice.mapper.UserMapper;
+import com.dopamine.userservice.repository.EmailChangeHistoryRepository;
 import com.dopamine.userservice.repository.EmailResetTokenRepository;
 import com.dopamine.userservice.repository.PasswordResetTokenRepository;
 import com.dopamine.userservice.repository.UserRepository;
@@ -30,6 +31,8 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -49,6 +52,7 @@ public class UserServiceImpl implements UserService {
     private final StudentCodeGeneratorService studentCodeGeneratorService;
     private final EmailNotificationService emailNotificationService;
     private final PaperCenterRepository paperCenterRepository;
+    private final EmailChangeHistoryRepository emailChangeHistoryRepository;
 
     public UserServiceImpl(
             UserRepository userRepository,
@@ -59,7 +63,8 @@ public class UserServiceImpl implements UserService {
             BCryptPasswordEncoder passwordEncoder,
             StudentCodeGeneratorService studentCodeGeneratorService,
             EmailNotificationService emailNotificationService,
-            PaperCenterRepository paperCenterRepository
+            PaperCenterRepository paperCenterRepository,
+            EmailChangeHistoryRepository emailChangeHistoryRepository
     ) {
         this.userRepository = userRepository;
         this.verificationCodeRepository = verificationCodeRepository;
@@ -70,6 +75,7 @@ public class UserServiceImpl implements UserService {
         this.studentCodeGeneratorService = studentCodeGeneratorService;
         this.emailNotificationService = emailNotificationService;
         this.paperCenterRepository = paperCenterRepository;
+        this.emailChangeHistoryRepository = emailChangeHistoryRepository;
     }
 
     @Override
@@ -748,6 +754,28 @@ public class UserServiceImpl implements UserService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<UserPublicBatchView> findUsersByEmailsPublicData(List<String> emails) {
+        List<String> normalized = emails.stream()
+                .filter(Objects::nonNull)
+                .map(e -> e.trim().toLowerCase(Locale.ROOT))
+                .filter(e -> !e.isEmpty())
+                .distinct()
+                .collect(Collectors.toList());
+
+        if (normalized.isEmpty()) {
+            return List.of();
+        }
+
+        List<User> users = userRepository.findByEmailsAndNotDeleted(normalized);
+        log.info("Found {} ACTIVE and verified users out of {} requested emails", users.size(), normalized.size());
+
+        return users.stream()
+                .map(userMapper::toPublicBatchView)
+                .collect(Collectors.toList());
+    }
+
+    @Override
     @Transactional
     public void deleteAdmin(UUID adminId) {
         log.info("Deleting admin: {}", adminId);
@@ -831,24 +859,34 @@ public class UserServiceImpl implements UserService {
     public EmailResetResponse requestEmailReset(EmailResetRequest request) {
         log.info("Email reset requested for userId={} oldEmail={} newEmail={}", request.getUserId(), request.getOldEmail(), request.getNewEmail());
 
-        User user = userRepository.findByIdAndNotDeleted(request.getUserId())
+        String oldEmail = normalizeEmail(request.getOldEmail());
+        String newEmail = normalizeEmail(request.getNewEmail());
+
+        // Lock the user row: concurrent requests (e.g. a double-click) run one after
+        // another, so the second sees the first's link and history row.
+        User user = userRepository.findByIdAndNotDeletedForUpdate(request.getUserId())
                 .orElseThrow(() -> new UserNotFoundException("User not found"));
 
-        if (user.getEmail() == null || request.getOldEmail() == null || !user.getEmail().equalsIgnoreCase(request.getOldEmail())) {
+        if (user.getEmail() == null || oldEmail == null || !user.getEmail().equalsIgnoreCase(oldEmail)) {
             throw new UserNotFoundException("User not found");
         }
 
+        // Each request emails an address the student typed: limit how often.
+        Instant cooldownStart = Instant.now().minus(ApplicationConstants.EmailReset.EMAIL_RESET_REQUEST_COOLDOWN);
+        if (emailChangeHistoryRepository.existsByUserIdAndEventAndCreatedAtAfter(
+                user.getId(), EmailChangeEvent.REQUESTED, cooldownStart)) {
+            throw new TooManyRequestsException("Please wait a minute before requesting another email change link");
+        }
+
         // Ensure newEmail is not used by another user (case-insensitive)
-        var existing = userRepository.findByEmailIgnoreCaseAndNotDeleted(request.getNewEmail());
+        var existing = userRepository.findByEmailIgnoreCaseAndNotDeleted(newEmail);
         if (existing.isPresent() && !existing.get().getId().equals(user.getId())) {
             throw new EmailAlreadyInUseException("Email already in use");
         }
 
-        // Invalidate any existing active token for this user
-        emailResetTokenRepository.findActiveByUserId(user.getId()).ifPresent(active -> {
-            active.markAsUsed();
-            emailResetTokenRepository.save(active);
-        });
+        // Replace any pending link: a student has at most one unclicked link.
+        // The delete runs immediately, before the new link is inserted.
+        emailResetTokenRepository.deleteUnusedByUserId(user.getId());
 
         UUID tokenId = UUID.randomUUID();
 
@@ -860,8 +898,8 @@ public class UserServiceImpl implements UserService {
 
         EmailResetToken tokenEntity = EmailResetToken.builder()
                 .userId(user.getId())
-                .oldEmail(request.getOldEmail())
-                .newEmail(request.getNewEmail())
+                .oldEmail(oldEmail)
+                .newEmail(newEmail)
                 .tokenId(tokenId)
                 .tokenHash(secretHash)
                 .expiresAt(Instant.now().plus(ApplicationConstants.EmailReset.EMAIL_RESET_TOKEN_EXPIRY))
@@ -869,6 +907,7 @@ public class UserServiceImpl implements UserService {
                 .build();
 
         emailResetTokenRepository.save(tokenEntity);
+        recordEmailChange(user.getId(), oldEmail, newEmail, EmailChangeEvent.REQUESTED);
 
         // Token format consistent with password reset: {tokenId}.{secret}
         String combinedToken = tokenId + "." + secret;
@@ -907,14 +946,21 @@ public class UserServiceImpl implements UserService {
             throw new InvalidEmailResetTokenException("Invalid or expired email reset token");
         }
 
+        // Lock the user row first, same as requestEmailReset, so a request and a
+        // confirm for the same user run one after another.
+        User user = userRepository.findByIdAndNotDeletedForUpdate(tokenEntity.getUserId())
+                .orElseThrow(() -> new UserNotFoundException("User not found"));
+
+        // A request that finished while we waited for the lock may have replaced this link.
+        if (emailResetTokenRepository.findValidByTokenId(tokenId, Instant.now()).isEmpty()) {
+            throw new InvalidEmailResetTokenException("Invalid or expired email reset token");
+        }
+
         // Race-condition protection: ensure new email is still unique
         var existing = userRepository.findByEmailIgnoreCaseAndNotDeleted(tokenEntity.getNewEmail());
         if (existing.isPresent() && !existing.get().getId().equals(tokenEntity.getUserId())) {
             throw new EmailAlreadyInUseException("Email already in use");
         }
-
-        User user = userRepository.findByIdAndNotDeleted(tokenEntity.getUserId())
-                .orElseThrow(() -> new UserNotFoundException("User not found"));
 
         // Optional: ensure old email still matches what's stored on user to avoid stale tokens applying to a changed account
         if (user.getEmail() == null || !user.getEmail().equalsIgnoreCase(tokenEntity.getOldEmail())) {
@@ -926,9 +972,23 @@ public class UserServiceImpl implements UserService {
 
         tokenEntity.markAsUsed();
         emailResetTokenRepository.save(tokenEntity);
+        recordEmailChange(user.getId(), tokenEntity.getOldEmail(), user.getEmail(), EmailChangeEvent.CONFIRMED);
 
         return EmailResetConfirmResponse.builder()
                 .newEmail(user.getEmail())
                 .build();
+    }
+
+    private static String normalizeEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase();
+    }
+
+    private void recordEmailChange(UUID userId, String oldEmail, String newEmail, EmailChangeEvent event) {
+        emailChangeHistoryRepository.save(EmailChangeHistory.builder()
+                .userId(userId)
+                .oldEmail(oldEmail)
+                .newEmail(newEmail)
+                .event(event)
+                .build());
     }
 }

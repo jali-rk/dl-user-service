@@ -44,6 +44,7 @@ class EmailResetFlowServiceTest {
     @Mock private com.dopamine.userservice.service.StudentCodeGeneratorService studentCodeGeneratorService;
     @Mock private com.dopamine.userservice.service.EmailNotificationService emailNotificationService;
     @Mock private PaperCenterRepository paperCenterRepository; 
+    @Mock private com.dopamine.userservice.repository.EmailChangeHistoryRepository emailChangeHistoryRepository;
 
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
@@ -63,7 +64,8 @@ class EmailResetFlowServiceTest {
                 passwordEncoder,
                 studentCodeGeneratorService,
                 emailNotificationService,
-                paperCenterRepository 
+                paperCenterRepository,
+                emailChangeHistoryRepository
         );
     }
 
@@ -73,9 +75,8 @@ class EmailResetFlowServiceTest {
         UUID userId = UUID.randomUUID();
         User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
 
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
-        when(emailResetTokenRepository.findActiveByUserId(userId)).thenReturn(Optional.empty());
 
         EmailResetRequest req = EmailResetRequest.builder()
                 .userId(userId)
@@ -100,6 +101,14 @@ class EmailResetFlowServiceTest {
         assertThat(saved.getTokenHash()).isNotBlank();
         assertThat(saved.getExpiresAt()).isAfter(Instant.now());
 
+        // Pending link replaced, attempt traced
+        verify(emailResetTokenRepository).deleteUnusedByUserId(userId);
+        ArgumentCaptor<com.dopamine.userservice.domain.EmailChangeHistory> historyCaptor =
+                ArgumentCaptor.forClass(com.dopamine.userservice.domain.EmailChangeHistory.class);
+        verify(emailChangeHistoryRepository).save(historyCaptor.capture());
+        assertThat(historyCaptor.getValue().getEvent()).isEqualTo(com.dopamine.userservice.domain.EmailChangeEvent.REQUESTED);
+        assertThat(historyCaptor.getValue().getNewEmail()).isEqualTo("new@example.com");
+
         // Ensure returned secret matches stored hash
         String secret = EmailResetFlowTestData.secret(res.getToken());
         assertThat(passwordEncoder.matches(secret, saved.getTokenHash())).isTrue();
@@ -111,7 +120,7 @@ class EmailResetFlowServiceTest {
         UUID userId = UUID.randomUUID();
         User user = TestDataBuilder.verifiedStudent().id(userId).email("real-old@example.com").build();
 
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
 
         EmailResetRequest req = EmailResetRequest.builder()
                 .userId(userId)
@@ -132,7 +141,7 @@ class EmailResetFlowServiceTest {
         User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
         User other = TestDataBuilder.verifiedStudent().id(UUID.randomUUID()).email("new@example.com").build();
 
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.of(other));
 
         EmailResetRequest req = EmailResetRequest.builder()
@@ -145,6 +154,50 @@ class EmailResetFlowServiceTest {
                 .isInstanceOf(EmailAlreadyInUseException.class);
 
         verify(emailResetTokenRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("requestEmailReset should 429 when the last request was under a minute ago")
+    void requestEmailResetShould429WithinCooldown() {
+        UUID userId = UUID.randomUUID();
+        User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
+
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
+        when(emailChangeHistoryRepository.existsByUserIdAndEventAndCreatedAtAfter(
+                eq(userId), eq(com.dopamine.userservice.domain.EmailChangeEvent.REQUESTED), any()))
+                .thenReturn(true);
+
+        EmailResetRequest req = EmailResetRequest.builder()
+                .userId(userId).oldEmail("old@example.com").newEmail("new@example.com").build();
+
+        assertThatThrownBy(() -> userService.requestEmailReset(req))
+                .isInstanceOf(com.dopamine.userservice.exception.TooManyRequestsException.class);
+        verify(emailResetTokenRepository, never()).deleteUnusedByUserId(any());
+        verify(emailResetTokenRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("requestEmailReset should trim and lowercase both emails")
+    void requestEmailResetShouldNormalizeEmails() {
+        UUID userId = UUID.randomUUID();
+        User user = TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build();
+
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
+
+        EmailResetRequest req = EmailResetRequest.builder()
+                .userId(userId).oldEmail(" Old@Example.com ").newEmail("  New@Example.COM ").build();
+        userService.requestEmailReset(req);
+
+        ArgumentCaptor<EmailResetToken> tokenCaptor = ArgumentCaptor.forClass(EmailResetToken.class);
+        verify(emailResetTokenRepository).save(tokenCaptor.capture());
+        assertThat(tokenCaptor.getValue().getOldEmail()).isEqualTo("old@example.com");
+        assertThat(tokenCaptor.getValue().getNewEmail()).isEqualTo("new@example.com");
+
+        ArgumentCaptor<com.dopamine.userservice.domain.EmailChangeHistory> historyCaptor =
+                ArgumentCaptor.forClass(com.dopamine.userservice.domain.EmailChangeHistory.class);
+        verify(emailChangeHistoryRepository).save(historyCaptor.capture());
+        assertThat(historyCaptor.getValue().getNewEmail()).isEqualTo("new@example.com");
     }
 
     @Test
@@ -168,7 +221,7 @@ class EmailResetFlowServiceTest {
 
         when(emailResetTokenRepository.findValidByTokenId(eq(tokenId), any())).thenReturn(Optional.of(tokenEntity));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com")).thenReturn(Optional.empty());
-        when(userRepository.findByIdAndNotDeleted(userId)).thenReturn(Optional.of(user));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId)).thenReturn(Optional.of(user));
 
         String combined = tokenId + "." + secret;
 
@@ -206,11 +259,43 @@ class EmailResetFlowServiceTest {
                 .build();
 
         when(emailResetTokenRepository.findValidByTokenId(eq(tokenId), any())).thenReturn(Optional.of(tokenEntity));
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId))
+                .thenReturn(Optional.of(TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build()));
         when(userRepository.findByEmailIgnoreCaseAndNotDeleted("new@example.com"))
                 .thenReturn(Optional.of(TestDataBuilder.verifiedStudent().id(otherId).email("new@example.com").build()));
 
         assertThatThrownBy(() -> userService.confirmEmailReset(EmailResetConfirmRequest.builder().token(tokenId + "." + secret).build()))
                 .isInstanceOf(EmailAlreadyInUseException.class);
+    }
+
+    @Test
+    @DisplayName("confirmEmailReset should 400 when a new request replaced the link while waiting for the lock")
+    void confirmEmailResetShould400WhenLinkReplacedWhileWaiting() {
+        UUID userId = UUID.randomUUID();
+        String secret = "test-secret";
+        UUID tokenId = UUID.randomUUID();
+        EmailResetToken tokenEntity = EmailResetToken.builder()
+                .id(UUID.randomUUID())
+                .userId(userId)
+                .oldEmail("old@example.com")
+                .newEmail("new@example.com")
+                .tokenId(tokenId)
+                .tokenHash(passwordEncoder.encode(secret))
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .used(false)
+                .build();
+
+        // Found before the lock, gone after it
+        when(emailResetTokenRepository.findValidByTokenId(eq(tokenId), any()))
+                .thenReturn(Optional.of(tokenEntity))
+                .thenReturn(Optional.empty());
+        when(userRepository.findByIdAndNotDeletedForUpdate(userId))
+                .thenReturn(Optional.of(TestDataBuilder.verifiedStudent().id(userId).email("old@example.com").build()));
+
+        assertThatThrownBy(() -> userService.confirmEmailReset(EmailResetConfirmRequest.builder().token(tokenId + "." + secret).build()))
+                .isInstanceOf(com.dopamine.userservice.exception.InvalidEmailResetTokenException.class);
+        verify(userRepository, never()).save(any());
+        verify(emailChangeHistoryRepository, never()).save(any());
     }
 }
 
