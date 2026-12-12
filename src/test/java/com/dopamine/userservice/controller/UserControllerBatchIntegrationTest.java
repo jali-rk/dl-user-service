@@ -4,6 +4,7 @@ import com.dopamine.userservice.base.BaseIntegrationTest;
 import com.dopamine.userservice.domain.Role;
 import com.dopamine.userservice.domain.User;
 import com.dopamine.userservice.domain.UserStatus;
+import com.dopamine.userservice.dto.BatchUserByEmailRequest;
 import com.dopamine.userservice.dto.BatchUserRequest;
 import com.dopamine.userservice.repository.UserRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -292,6 +293,57 @@ class UserControllerBatchIntegrationTest extends BaseIntegrationTest {
                 .andExpect(jsonPath("$[0].email", is(activeVerifiedUsers.get(0).getEmail())))
                 .andExpect(jsonPath("$[0].whatsappNumber", is(activeVerifiedUsers.get(0).getWhatsappNumber())))
                 .andExpect(jsonPath("$[0].codeNumber", is(activeVerifiedUsers.get(0).getCodeNumber())));
+    }
+
+    // ---- POST /users/batch/public/by-email ----
+
+    @Test
+    void testBatchByEmail_matchesCaseInsensitivelyAndFilters() throws Exception {
+        BatchUserByEmailRequest request = BatchUserByEmailRequest.builder()
+                .emails(List.of(
+                        "TEST1@example.com",          // upper-case: should still match
+                        " test2@example.com ",        // whitespace: should be trimmed
+                        "test2@example.com",          // duplicate
+                        "inactive@example.com",       // filtered: INACTIVE
+                        "unverified@example.com",     // filtered: not verified
+                        "nobody@example.com"))        // does not exist
+                .build();
+
+        mockMvc.perform(post("/users/batch/public/by-email")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(2)))
+                .andExpect(jsonPath("$[*].email", containsInAnyOrder("test1@example.com", "test2@example.com")))
+                .andExpect(jsonPath("$[0].fullName", notNullValue()))
+                .andExpect(jsonPath("$[0].codeNumber", notNullValue()))
+                .andExpect(jsonPath("$[0].school").doesNotExist());
+    }
+
+    @Test
+    void testBatchByEmail_emptyList() throws Exception {
+        BatchUserByEmailRequest request = BatchUserByEmailRequest.builder()
+                .emails(List.of())
+                .build();
+
+        mockMvc.perform(post("/users/batch/public/by-email")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void testBatchByEmail_tooMany() throws Exception {
+        List<String> emails = new ArrayList<>();
+        for (int i = 0; i < 1001; i++) {
+            emails.add("u" + i + "@example.com");
+        }
+        BatchUserByEmailRequest request = BatchUserByEmailRequest.builder().emails(emails).build();
+
+        mockMvc.perform(post("/users/batch/public/by-email")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest());
     }
 }
 

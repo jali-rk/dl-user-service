@@ -128,6 +128,15 @@ public interface UserService {
     List<UserPublicBatchView> findUsersByIdsPublicData(List<UUID> userIds);
 
     /**
+     * Get public batch data for multiple users by their emails (case-insensitive).
+     * Same filtering and fields as {@link #findUsersByIdsPublicData(List)}.
+     *
+     * @param emails list of emails (max 1000)
+     * @return list of UserPublicBatchView objects for found users matching criteria
+     */
+    List<UserPublicBatchView> findUsersByEmailsPublicData(List<String> emails);
+
+    /**
      * Soft delete an admin (ADMIN or MAIN_ADMIN) by ID.
      */
     void deleteAdmin(UUID adminId);

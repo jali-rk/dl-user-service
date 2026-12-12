@@ -1,5 +1,6 @@
 package com.dopamine.userservice.controller;
 
+import com.dopamine.userservice.dto.BatchUserByEmailRequest;
 import com.dopamine.userservice.dto.BatchUserRequest;
 import com.dopamine.userservice.dto.UserPublicBatchView;
 import com.dopamine.userservice.dto.UserPublicView;
@@ -65,6 +66,21 @@ public class UserController {
         log.info("Batch user data request for {} user IDs", request.getUserIds().size());
         List<UserPublicBatchView> users = userService.findUsersByIdsPublicData(request.getUserIds());
         log.debug("Returning {} ACTIVE and verified users from batch request", users.size());
+        return ResponseEntity.ok(users);
+    }
+
+    /**
+     * Get public data for multiple users by email in batch (case-insensitive).
+     * POST /users/batch/public/by-email
+     *
+     * Same fields and filtering as POST /users/batch/public. Maximum 1000 emails per request.
+     * Used by BFF to resolve legacy quiz attempts whose studentId is an email.
+     */
+    @PostMapping("/batch/public/by-email")
+    public ResponseEntity<List<UserPublicBatchView>> getBatchUserPublicDataByEmail(
+            @Valid @RequestBody BatchUserByEmailRequest request) {
+        log.info("Batch user data request for {} emails", request.getEmails().size());
+        List<UserPublicBatchView> users = userService.findUsersByEmailsPublicData(request.getEmails());
         return ResponseEntity.ok(users);
     }
 }

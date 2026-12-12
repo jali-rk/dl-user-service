@@ -113,6 +113,18 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     List<User> findByIdsAndNotDeleted(@Param("ids") List<UUID> ids);
 
     /**
+     * Find users by email in bulk (case-insensitive), excluding soft-deleted users.
+     * Callers must pass lower-cased emails.
+     *
+     * IMPORTANT: Same filter as findByIdsAndNotDeleted - status = ACTIVE and isVerified = true.
+     */
+    @Query("SELECT u FROM User u WHERE LOWER(u.email) IN :emails " +
+           "AND u.deletedAt IS NULL " +
+           "AND u.status = com.dopamine.userservice.domain.UserStatus.ACTIVE " +
+           "AND u.isVerified = true")
+    List<User> findByEmailsAndNotDeleted(@Param("emails") List<String> emails);
+
+    /**
      * Search students with optional filters.
      * Always filters by role = STUDENT and deletedAt is null.
      *

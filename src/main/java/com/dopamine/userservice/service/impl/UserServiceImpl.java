@@ -31,6 +31,8 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -746,6 +748,28 @@ public class UserServiceImpl implements UserService {
         log.info("Found {} ACTIVE and verified users out of {} requested IDs", users.size(), userIds.size());
 
         // Map to minimal batch view DTOs (only id, fullName, whatsappNumber, email, codeNumber)
+        return users.stream()
+                .map(userMapper::toPublicBatchView)
+                .collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UserPublicBatchView> findUsersByEmailsPublicData(List<String> emails) {
+        List<String> normalized = emails.stream()
+                .filter(Objects::nonNull)
+                .map(e -> e.trim().toLowerCase(Locale.ROOT))
+                .filter(e -> !e.isEmpty())
+                .distinct()
+                .collect(Collectors.toList());
+
+        if (normalized.isEmpty()) {
+            return List.of();
+        }
+
+        List<User> users = userRepository.findByEmailsAndNotDeleted(normalized);
+        log.info("Found {} ACTIVE and verified users out of {} requested emails", users.size(), normalized.size());
+
         return users.stream()
                 .map(userMapper::toPublicBatchView)
                 .collect(Collectors.toList());
